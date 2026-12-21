@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dispatch check</title>
+<link rel="icon" href="icon-192.png">
+<style>
+:root{--bg:#f2f5f9;--card:#fff;--text:#14171a;--muted:#6b7280;--line:#e3e6ea;--accent:#0b6bcb;--on:#fff;--bad:#c0362c;--ok:#1a7f4b}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1215;--card:#191d22;--text:#eceff2;--muted:#9aa3ad;--line:#2a3037;--accent:#5aa2f0;--on:#08111c;--bad:#ff7a6e;--ok:#4cc38a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,sans-serif;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+main{max-width:560px;margin:0 auto;padding:16px}
+a{color:var(--accent)}
+section,details{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:14px}
+h1{font-size:20px}h2{font-size:16px;margin:0 0 6px}
+button,input{font:inherit;width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);margin-top:8px}
+button.primary{background:var(--accent);color:var(--on);font-weight:700}
+#count{font-size:30px;font-weight:700}
+.msg{margin:8px 0 0;font-weight:600;white-space:pre-line}.ok{color:var(--ok)}.bad{color:var(--bad)}
+ul{list-style:none;padding:0;margin:0}
+li{padding:8px 0;border-top:1px solid var(--line);font-weight:600;overflow-wrap:anywhere}
+small{display:block;color:var(--muted);font-weight:400}
+#reader{margin-top:8px}
+</style>
+<main>
+<a href="./">Back to scanner</a>
+<h1>Dispatch check</h1>
+<section>
+  <h2>1. Upload manifest</h2>
+  <input type="file" id="file" accept="application/pdf" multiple>
+  <p class="msg" id="upMsg"></p>
+</section>
+<section>
+  <h2>2. Scan parcels</h2>
+  <div id="count"></div>
+  <button class="primary" id="cam">Start camera</button>
+  <div id="reader"></div>
+  <input id="manual" placeholder="Or type the AWB and press Enter" autocomplete="off">
+  <p class="msg" id="scanMsg" aria-live="polite"></p>
+</section>
+<section><h2 id="hLeft" class="bad"></h2><ul id="left"></ul></section>
+<section><h2 id="hDone" class="ok"></h2><ul id="done"></ul></section>
+<button id="refresh">Refresh list</button>
+<details id="setup"><summary>Setup</summary>
+  <input id="url" type="url" placeholder="Web app URL ending in /exec">
+  <input id="key" type="password" placeholder="Password">
+  <button id="save">Save and connect</button>
+  <p class="msg" id="setMsg"></p>
+</details>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let cfg=get('dispatchCfg',{url:'',key:''}),rows=get('dispatchRows',[]),pending=get('dispatchPending',[]);
+const say=(id,text,kind)=>{$(id).textContent=text;$(id).className='msg '+(kind||'')};
+
+// server calls run one at a time, so an old reply never overwrites a newer one
+let chain=Promise.resolve();
+function api(data){
+  const next=chain.then(async()=>{
+    if(!cfg.url)throw new Error('Open Setup and add your Web app URL');
+    const j=await(await fetch(cfg.url,{method:'POST',body:JSON.stringify({...data,key:cfg.key})})).json();
+    if(!j.ok)throw new Error(j.error);
+    rows=j.rows.map(r=>pending.includes(r.awb)?{...r,scanned:true}:r);
+    put('dispatchRows',rows);render();
+    return j;
+  });
+  chain=next.catch(()=>{});
+  return next;
+}
+
+function render(){
+  const done=rows.filter(r=>r.scanned),left=rows.filter(r=>!r.scanned);
+  $('count').textContent=`${done.length} of ${rows.length} scanned`;
+  $('hLeft').textContent=`Not scanned (${left.length})`;
+  $('hDone').textContent=`Scanned (${done.length})`;
+  for(const [id,list] of [['left',left],['done',done]]){
+    $(id).textContent='';
+    for(const r of list){
+      const li=document.createElement('li'),s=document.createElement('small');
+      li.textContent=r.awb;s.textContent=[r.manifest,r.courier].filter(Boolean).join(', ');
+      li.append(s);$(id).append(li);
+    }
+  }
+}
+
+async function readPdf(file){
+  const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false}).promise;
+  let col=null,text='',courier='',awbs=[];
+  for(let p=1;p<=pdf.numPages;p++){
+    const page=await pdf.getPage(p),items=(await page.getTextContent()).items;
+    text+=items.map(i=>i.str).join(' ')+' ';
+    const mid=i=>i.transform[4]+i.width/2;
+    const label=items.find(i=>/^\s*courier\s*(:|$)/i.test(i.str));
+    if(label&&!courier)courier=items.filter(i=>Math.abs(i.transform[5]-label.transform[5])<3&&i.transform[4]>=label.transform[4]&&i.transform[4]<page.view[2]*.6)
+      .sort((a,b)=>a.transform[4]-b.transform[4]).map(i=>i.str).join('').replace(/^\s*courier\s*:?\s*/i,'').trim();
+    const head=items.find(i=>/^\s*awb\s*(no|number)?\.?\s*$/i.test(i.str));
+    if(head)col=mid(head);
+    if(col===null)continue;
+    for(const i of items){
+      const m=Math.abs(mid(i)-col)<=55&&i.str.match(/\b(?=[A-Z0-9]*\d{6})[A-Z0-9]{8,22}\b/i);
+      if(m)awbs.push(m[0]);
+    }
+  }
+  const total=text.match(/Total shipments to dispatch\s*:?\s*(\d+)/i);
+  return{awbs:[...new Set(awbs)],courier,expected:total?Number(total[1]):null,
+    manifest:(text.match(/Manifest ID\s*:?\s*([A-Z0-9-]+)/i)||[])[1]||''};
+}
+const base64=file=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=no;r.readAsDataURL(file)});
+
+$('file').onchange=async e=>{
+  const files=[...e.target.files];e.target.value='';
+  const log=[];let bad=false;
+  for(const f of files){
+    say('upMsg',[...log,`Uploading ${f.name}…`].join('\n'));
+    try{
+      const m=await readPdf(f);
+      if(!m.awbs.length)throw new Error('no AWB numbers found');
+      const j=await api({action:'upload',name:f.name,pdf:await base64(f),manifest:m.manifest,courier:m.courier,awbs:m.awbs});
+      log.push(j.added?`${f.name}: ${j.added} AWBs added, PDF saved to Drive`:`${f.name}: these AWBs were already uploaded`);
+      if(m.expected!==null&&m.expected!==m.awbs.length){bad=true;log.push(`Please check: the manifest says ${m.expected} shipments, but ${m.awbs.length} AWBs were read.`)}
+    }catch(err){bad=true;log.push(`${f.name}: not uploaded (${err.message})`)}
+    say('upMsg',log.join('\n'),bad?'bad':'ok');
+  }
+};
+
+let ctx;
+function audio(){try{ctx=ctx||new(window.AudioContext||window.webkitAudioContext)();ctx.resume()}catch(e){}}
+document.addEventListener('pointerdown',audio);
+document.addEventListener('keydown',audio);
+function beep(freq,dur){
+  try{audio();const o=ctx.createOscillator(),g=ctx.createGain();o.type='square';o.frequency.value=freq;g.gain.value=.2;
+    o.connect(g);g.connect(ctx.destination);o.start();o.stop(ctx.currentTime+dur);navigator.vibrate&&navigator.vibrate(dur*1000)}catch(e){}
+}
+
+let flushing=false;
+async function flush(){
+  if(flushing)return;flushing=true;
+  try{while(pending.length){await api({action:'scan',awb:pending[0]});pending.shift();put('dispatchPending',pending)}}
+  catch(e){say('scanMsg','Scan kept on this phone, will retry: '+e.message,'bad')}
+  flushing=false;
+}
+async function scan(code){
+  code=code.trim();if(!code)return;
+  let r=rows.find(x=>x.awb===code);
+  if(!r){try{await api({action:'list'})}catch(e){}r=rows.find(x=>x.awb===code)}
+  if(!r){beep(250,.6);return say('scanMsg',`${code} is not on any open manifest`,'bad')}
+  if(r.scanned){beep(600,.35);return say('scanMsg',`${code} was already scanned`,'bad')}
+  r.scanned=true;pending.push(code);put('dispatchPending',pending);put('dispatchRows',rows);
+  render();beep(2000,.15);say('scanMsg',`${code} scanned`,'ok');flush();
+}
+$('manual').onkeydown=e=>{if(e.key==='Enter'){scan(e.target.value);e.target.value=''}};
+
+let scanner,running=false,last='',lastAt=0;
+$('cam').onclick=async()=>{
+  try{
+    if(running){await scanner.stop();running=false}
+    else{
+      const F=Html5QrcodeSupportedFormats;
+      scanner=scanner||new Html5Qrcode('reader',{formatsToSupport:[F.CODE_128,F.CODE_39,F.ITF,F.QR_CODE],useBarCodeDetectorIfSupported:true,verbose:false});
+      await scanner.start({facingMode:'environment'},{fps:10,qrbox:(w,h)=>({width:Math.floor(w*.85),height:Math.floor(Math.min(h,w)*.5)})},
+        t=>{const now=Date.now();if(t!==last||now-lastAt>3000)scan(t);last=t;lastAt=now},()=>{});
+      running=true;
+    }
+  }catch(e){say('scanMsg','Camera unavailable. Allow camera access, or type the AWB.','bad')}
+  $('cam').textContent=running?'Stop camera':'Start camera';
+};
+
+const sync=()=>cfg.url&&api({action:'list'}).then(flush).catch(()=>{});
+$('url').value=cfg.url;$('key').value=cfg.key;$('setup').open=!cfg.url;
+$('save').onclick=async()=>{
+  cfg={url:$('url').value.trim(),key:$('key').value};put('dispatchCfg',cfg);
+  try{await api({action:'list'});say('setMsg','Connected','ok');flush()}
+  catch(e){say('setMsg','Could not connect: '+e.message,'bad')}
+};
+$('refresh').onclick=sync;
+setInterval(sync,30000);
+render();sync();
+</script>
+</html>
