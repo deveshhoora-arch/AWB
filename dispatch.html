@@ -121,7 +121,7 @@ $('file').onchange=async e=>{
       const m=await readPdf(f);
       if(!m.awbs.length)throw new Error('no AWB numbers found');
       const j=await api({action:'upload',name:f.name,pdf:await base64(f),manifest:m.manifest,courier:m.courier,awbs:m.awbs});
-      log.push(j.added?`${f.name}: ${j.added} AWBs added, PDF saved to Drive`:`${f.name}: these AWBs were already uploaded`);
+      log.push(j.added?`${f.name}: ${j.added} AWBs added, PDF sent to OneDrive`:`${f.name}: these AWBs were already uploaded`);
       if(m.expected!==null&&m.expected!==m.awbs.length){bad=true;log.push(`Please check: the manifest says ${m.expected} shipments, but ${m.awbs.length} AWBs were read.`)}
     }catch(err){bad=true;log.push(`${f.name}: not uploaded (${err.message})`)}
     say('upMsg',log.join('\n'),bad?'bad':'ok');
