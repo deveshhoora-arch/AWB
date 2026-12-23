@@ -1,0 +1,290 @@
+const $=id=>document.getElementById(id);
+const say=t=>$('msg').textContent=t;
+const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let cfg=get('hd.cfg',null)||JSON.parse(sessionStorage.getItem('cfg')||'{}');
+let list=get('hd.list',[]), selected=get('hd.selected',[]), data=get('hd.data',{}), recent=get('hd.recent',[]), file=null;
+let queue=get('dispatchQueue',[]);
+const saveQ=()=>put('dispatchQueue',queue);
+const keep=()=>{put('hd.list',list);put('hd.selected',selected);put('hd.data',data);put('hd.recent',recent)};
+// Variants and cut-off spellings of one courier partner count as the same courier.
+const partners={delhi:'Delhivery',shadow:'Shadowfax',ekart:'Ekart',xpressbees:'Xpressbees',bluedart:'Blue Dart',dtdc:'DTDC'};
+const canon=c=>{const k=String(c).toLowerCase().replace(/[^a-z]/g,''),p=Object.keys(partners).find(x=>k.startsWith(x));return p?partners[p]:String(c).trim()};
+const courierKey=c=>canon(c).toLowerCase();
+const chosen=()=>selected.map(id=>data[id]).filter(Boolean);
+const open_=()=>chosen().filter(d=>d.state==='Open');
+async function api(action,extra={}){
+  if(!cfg.url||!cfg.key)throw Error('Connect in settings first.');
+  const r=await fetch(cfg.url,{method:'POST',body:JSON.stringify({action,key:cfg.key,...extra})});
+  const j=await r.json();if(!j.ok)throw Error(j.error||'Request failed');return j;
+}
+function drawList(){
+  const first=list.find(m=>selected.includes(m.id));
+  $('manlist').replaceChildren();$('oldlist').replaceChildren();
+  for(const m of list){
+    const label=document.createElement('label'),box=document.createElement('input'),span=document.createElement('span');
+    label.className='pick';box.type='checkbox';box.value=m.id;box.checked=selected.includes(m.id);
+    box.disabled=!!first&&courierKey(m.courier)!==courierKey(first.courier);
+    box.onchange=()=>select(box.checked?[...selected,m.id]:selected.filter(x=>x!==m.id));
+    span.textContent=m.id+' · '+canon(m.courier)+' · '+m.state;label.append(box,span);
+    $(m.state==='Open'?'manlist':'oldlist').append(label);
+  }
+  if(!$('manlist').children.length)$('manlist').textContent=list.length?'No open manifests.':'No manifests loaded yet.';
+  const openList=list.filter(m=>m.state==='Open');
+  $('groups').replaceChildren(...[...new Set(openList.map(m=>canon(m.courier)))].map(c=>{
+    const ids=openList.filter(m=>canon(m.courier)===c).map(m=>m.id),b=document.createElement('button');
+    b.className='plain';b.textContent='Select all open '+c+' ('+ids.length+')';b.onclick=()=>select(ids);return b}));
+  $('oldBox').hidden=!$('oldlist').children.length;
+  $('picked').textContent=selected.length?selected.length+' selected, courier '+(first?canon(first.courier):''):'Tick one or more from the same courier.';
+}
+async function manifests(){
+  const j=await api('manifests');list=j.manifests;
+  selected=selected.filter(id=>list.some(m=>m.id===id));keep();drawList();
+}
+async function load(){
+  await Promise.all(selected.map(async id=>{
+    const j=await api('list',{manifest:id});
+    for(const q of queue){const r=q.manifest===id&&j.rows.find(x=>x.awb===q.awb);if(r){r.scanned=true;r.time=q.time}}
+    data[id]=j;
+  }));
+  keep();render();
+}
+function item(text){const li=document.createElement('li');li.textContent=text;return li}
+function render(){
+  const all=chosen(), isOpen=open_().length>0;
+  const rows=all.flatMap(d=>d.rows.map(r=>({...r,manifest:d.manifest})));
+  const done=rows.filter(r=>r.scanned), left=rows.filter(r=>!r.scanned);
+  $('active').hidden=!all.length;$('handover').hidden=$('scanArea').hidden=!isOpen;
+  $('title').textContent=all.length===1?all[0].manifest+' · '+canon(all[0].courier)+' · '+all[0].state:all.length?all.length+' manifests · '+canon(all[0].courier):'';
+  $('total').textContent=rows.length;$('done').textContent=done.length;$('left').textContent=left.length;
+  const tag=r=>all.length>1?' · '+r.manifest:'';
+  for(const [id,rs] of [['pending',left],['scanned',done]])
+    $(id).replaceChildren(...rs.map(r=>item(r.awb+tag(r)+(r.time?' · '+new Date(r.time).toLocaleString():''))));
+  const mine=recent.filter(r=>selected.includes(r.manifest));
+  const status=r=>queue.some(q=>q.manifest===r.manifest&&q.awb===r.awb)?'Waiting to sync':'✓ Saved to sheet';
+  $('recent').replaceChildren(...mine.map(r=>item(r.awb+' · '+r.manifest+' · '+new Date(r.time).toLocaleTimeString()+' · '+status(r))));
+  $('last').hidden=!mine.length;
+  if(mine.length){const b=document.createElement('b'),s=document.createElement('small');b.textContent=mine[0].awb;
+    s.textContent=mine[0].manifest+' · '+new Date(mine[0].time).toLocaleString()+' · '+status(mine[0]);$('last').replaceChildren('Last scan',b,s)}
+  $('final').replaceChildren(...all.filter(d=>d.finalUrl).map(d=>{const a=document.createElement('a');a.href=d.finalUrl;a.target='_blank';a.rel='noopener';a.textContent='Open signed PDF for '+d.manifest;a.style.display='block';return a}));
+}
+async function select(ids){
+  await stop();selected=ids;keep();clearSig();$('ack').checked=false;drawList();render();
+  try{await load();say(ids.length?'Selection saved.':'Select a manifest.')}catch(e){say('Showing saved data. '+e.message)}
+}
+$('url').value=cfg.url||'';$('key').value=cfg.key||'';$('setup').open=!cfg.url||!cfg.key;
+if(cfg.key)put('hd.cfg',cfg);
+$('connect').onclick=async()=>{const old=cfg;try{
+  const url=$('url').value.trim();if(!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec$/.test(url))throw Error('Enter the deployed /exec URL.');
+  cfg={url,key:$('key').value};
+  const j=await api('manifests');
+  if(old.url&&old.url!==url){selected=[];data={};recent=[]}
+  list=j.manifests;put('hd.cfg',cfg);keep();drawList();render();if(selected.length)await load();$('setup').open=false;say('Connected.');
+}catch(e){cfg=old;say(e.message)}};
+$('forget').onclick=()=>{cfg={url:cfg.url};put('hd.cfg',cfg);sessionStorage.removeItem('cfg');$('key').value='';say('Key removed from this device.')};
+$('refresh').onclick=()=>manifests().then(load).then(()=>say('Refreshed.')).catch(e=>say(e.message));
+$('none').onclick=()=>select([]);
+async function pdfDoc(bytes){
+  if(!window.pdfjsLib)throw Error('PDF library unavailable');
+  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  return pdfjsLib.getDocument({data:bytes,isEvalSupported:false}).promise;
+}
+async function read(file){
+  const pdf=await pdfDoc(await file.arrayBuffer());let text='',awbs=[],col=null;
+  for(let n=1;n<=pdf.numPages;n++){
+    const items=(await(await pdf.getPage(n)).getTextContent()).items;
+    text+=items.map(i=>i.str).join(' ')+' ';
+    const mid=i=>i.transform[4]+i.width/2;
+    const head=items.find(i=>/^\s*awb\s*(no|number)?\.?\s*$/i.test(i.str));
+    if(head)col=mid(head);
+    if(col!==null)for(const i of items){
+      const m=Math.abs(mid(i)-col)<55&&i.str.match(/\b(?=[A-Z0-9]*\d{6})[A-Z0-9]{8,22}\b/i);
+      if(m)awbs.push(m[0]);
+    }
+  }
+  return {awbs:[...new Set(awbs)],id:(text.match(/Manifest ID\s*:?\s*([A-Z0-9-]+)/i)||[])[1]||'',
+    courier:(text.match(/Courier\s*:\s*([A-Za-z ]+?)(?=\s{2,}|\s+(?:Manifest|Seller|Date)|$)/i)||[])[1]||'',
+    count:(text.match(/Total shipments to dispatch\s*:?\s*(\d+)/i)||[])[1]};
+}
+const b64=bytes=>{let s='';const b=new Uint8Array(bytes);for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(s)};
+// Upload screen: a batch of PDFs, kept (files included) across reloads.
+let batch=[],saving=false;
+function store(op,value){return new Promise(res=>{try{
+  const o=indexedDB.open('hoora-dispatch',1);o.onupgradeneeded=()=>o.result.createObjectStore('f');o.onerror=()=>res(null);
+  o.onsuccess=()=>{const t=o.result.transaction('f','readwrite'),f=t.objectStore('f');
+    const q=op==='put'?f.put(value,'batch'):f.get('batch');t.oncomplete=()=>res(q.result);t.onerror=()=>res(null)};
+}catch(e){res(null)}})}
+const keepBatch=()=>store('put',batch);
+function drawBatch(){
+  $('batch').replaceChildren(...batch.map(m=>{
+    const card=document.createElement('div');card.className='card';
+    const el=(tag,text)=>{const n=document.createElement(tag);n.textContent=text||'';card.append(n);return n};
+    el('b',m.file.name);
+    const info=el('small');info.style.display='block';
+    const describe=()=>{const n=m.awbs.split(/\s+/).filter(Boolean).length;info.textContent=n+' AWBs'+(m.count?' of '+m.count+' expected':'')+(m.count&&n!=m.count?', check this one':'')};
+    for(const [k,name,tag] of [['id','Manifest ID','input'],['courier','Courier','input'],['awbs','AWBs, one per line','textarea']]){
+      const label=el('label',name),f=document.createElement(tag);f.value=m[k];if(k==='awbs')f.rows=4;f.disabled=saving;
+      f.oninput=()=>{m[k]=f.value;describe();keepBatch()};label.append(f);
+    }
+    describe();
+    if(m.error)el('small','Not saved: '+m.error).style.color='#b42318';
+    const x=el('button','Remove');x.className='plain';x.disabled=saving;x.onclick=()=>{batch=batch.filter(y=>y!==m);keepBatch();drawBatch()};
+    return card;
+  }));
+  $('saveAll').hidden=!batch.length;$('saveAll').disabled=$('files').disabled=saving;
+  $('saveAll').textContent='Save all '+batch.length+' manifest(s)';
+  $('tabUpload').textContent='Upload'+(batch.length?' ('+batch.length+')':'');
+}
+$('files').onchange=async()=>{
+  const files=[...$('files').files];$('files').value='';
+  for(const [i,f] of files.entries()){
+    say('Reading PDF '+(i+1)+' of '+files.length+'…');
+    const m={file:f,id:'',courier:'',awbs:'',count:''};
+    try{const r=await read(f);Object.assign(m,{id:r.id,courier:canon(r.courier),awbs:r.awbs.join('\n'),count:r.count||''})}
+    catch(e){m.error='PDF extraction failed. Fill in the fields by hand.'}
+    batch.push(m);drawBatch();
+  }
+  keepBatch();say(files.length+' PDF(s) read. Review them, then save.');
+};
+$('saveAll').onclick=async()=>{
+  saving=true;drawBatch();let saved=0;const total=batch.length;
+  for(const m of [...batch]){
+    try{
+      const manifest=m.id.trim(),courier=m.courier.trim(),awbs=m.awbs.trim().split(/\s+/).filter(Boolean);
+      if(!manifest||!courier||!awbs.length)throw Error('Manifest ID, courier and AWBs are required.');
+      say('Saving '+manifest+'…');
+      await api('upload',{manifest,courier,awbs,pdf:b64(await m.file.arrayBuffer())});
+      batch=batch.filter(y=>y!==m);saved++;keepBatch();
+    }catch(e){m.error=e.message;keepBatch()}
+  }
+  saving=false;drawBatch();await manifests().catch(()=>{});
+  say(saved+' of '+total+' saved.'+(batch.length?' Check the ones still listed.':' Open Dispatch to scan them.'));
+};
+store('get').then(b=>{if(b){batch=[...b,...batch];drawBatch()}});
+function screen_(){const up=location.hash==='#upload';
+  $('uploadScreen').hidden=!up;$('dispatchScreen').hidden=up;
+  $('tabUpload').setAttribute('aria-current',up?'page':'false');$('tabDispatch').setAttribute('aria-current',up?'false':'page');
+  if(up)stop();
+}
+$('tabUpload').onclick=()=>location.hash='upload';$('tabDispatch').onclick=()=>location.hash='dispatch';
+window.addEventListener('hashchange',screen_);
+const fields=['fe','phone'];
+const saveDraft=()=>put('hd.draft',Object.fromEntries(fields.map(k=>[k,$(k).value])));
+const draft=get('hd.draft',{});
+for(const k of fields){$(k).value=draft[k]||'';$(k).addEventListener('input',saveDraft)}
+let flushing=false;
+async function flush(){
+  if(flushing)return;flushing=true;let rejected='';
+  try{while(queue.length){const q=queue[0];
+      try{await api('scan',{manifest:q.manifest,awb:q.awb,time:q.time})}
+      catch(e){if(!/locked|not on this manifest|Select an existing/i.test(e.message))throw e;
+        rejected='Not saved: '+q.awb+' ('+e.message+')';recent=recent.filter(r=>!(r.awb===q.awb&&r.manifest===q.manifest))}
+      queue.shift();saveQ();keep();render();
+    }
+    await load();if(rejected)say(rejected);
+  }catch(e){say('Queue retained for retry: '+e.message)}finally{flushing=false}
+}
+function scan(v){
+  const awb=v.trim();if(!open_().length||!awb)return;
+  const hits=chosen().flatMap(d=>d.rows.filter(r=>r.awb===awb).map(r=>({d,r})));
+  if(!hits.length){say('Invalid AWB for the selected manifests: '+awb);return}
+  const hit=hits.find(h=>h.d.state==='Open'&&!h.r.scanned);
+  if(!hit){say('Duplicate or locked scan: '+awb);return}
+  const time=new Date().toISOString(),manifest=hit.d.manifest;
+  queue.push({manifest,awb,time});saveQ();hit.r.scanned=true;hit.r.time=time;
+  recent=[{awb,manifest,time},...recent].slice(0,50);keep();render();say('Queued '+awb+' on '+manifest);flush();
+}
+$('scan').onclick=()=>{scan($('code').value);$('code').value=''};
+$('code').onkeydown=e=>{if(e.key==='Enter')$('scan').click()};
+$('retry').onclick=flush;window.addEventListener('online',flush);
+let scanner=null,running=false,last='',lastAt=0;
+async function stop(){if(running){try{await scanner.stop()}catch(e){}running=false}$('camera').textContent='Start camera'}
+$('camera').onclick=async()=>{if(running)return stop();
+  try{scanner=scanner||new Html5Qrcode('reader');await scanner.start({facingMode:'environment'},{fps:10},
+    t=>{const now=Date.now();if(t!==last||now-lastAt>3000)scan(t);last=t;lastAt=now},()=>{});
+    running=true;$('camera').textContent='Stop camera';
+  }catch(e){say('Camera unavailable. Use manual entry.')}};
+const canvas=$('sig'),ctx=canvas.getContext('2d');let drawing=false,signed=false;
+function clearSig(){ctx.clearRect(0,0,canvas.width,canvas.height);signed=false;drawing=false}
+function point(e){const r=canvas.getBoundingClientRect();return [(e.clientX-r.left)*canvas.width/r.width,(e.clientY-r.top)*canvas.height/r.height]}
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drawing=true;ctx.beginPath();ctx.moveTo(...point(e));ctx.lineWidth=4;ctx.lineCap='round';ctx.strokeStyle='#13233d'};
+canvas.onpointermove=e=>{if(drawing){ctx.lineTo(...point(e));ctx.stroke();signed=true}};
+canvas.onpointerup=canvas.onpointercancel=()=>drawing=false;$('clear').onclick=clearSig;
+async function signedPdf(snapshot, when, signature){
+  const original=await api('original',{manifest:snapshot.manifest});
+  const bytes=Uint8Array.from(atob(original.pdf),c=>c.charCodeAt(0));
+  const doc=await PDFLib.PDFDocument.load(bytes);
+  const parsed=await pdfDoc(bytes.slice());
+  const font=await doc.embedFont(PDFLib.StandardFonts.Helvetica);
+  const img=await doc.embedPng(signature);
+  let marked=new Set(),footer=null;
+  for(let n=0;n<parsed.numPages;n++){
+    const p=await parsed.getPage(n+1),items=(await p.getTextContent()).items;
+    const page=doc.getPage(n);
+    for(const item of items){
+      const text=item.str.trim(),row=snapshot.rows.find(r=>r.awb===text);
+      if(row&&!marked.has(row.awb)){
+        // Draw a small status mark just to the left of the AWB text.
+        const x=item.transform[4]-9,y=item.transform[5]+2;
+        const color=row.scanned?PDFLib.rgb(0,.45,.22):PDFLib.rgb(.75,.1,.1);
+        if(x>4){
+          if(row.scanned){
+            page.drawLine({start:{x,y:y+2},end:{x:x+3,y:y-1},thickness:1,color});
+            page.drawLine({start:{x:x+3,y:y-1},end:{x:x+8,y:y+6},thickness:1,color});
+          }else page.drawText('X',{x,y,size:7,font,color});
+          marked.add(row.awb);
+        }
+      }
+    }
+    const label=items.find(i=>/^FE Signature\s*:?$/i.test(i.str.trim()));
+    if(label)footer={page,items,label};
+  }
+  // A signature can be placed in a clearly empty area after its label.
+  let placed=false;
+  if(footer){
+    const {page,items,label}=footer,x=label.transform[4]+label.width+5,y=label.transform[5]-10;
+    const w=Math.min(90,page.getWidth()-x-5),h=28;
+    const collision=items.some(i=>i!==label&&i.str.trim()&&i.transform[4]<x+w&&i.transform[4]+i.width>x&&i.transform[5]>y&&i.transform[5]<y+h);
+    if(w>45&&y>0&&!collision){page.drawImage(img,{x,y,width:w,height:h});placed=true}
+  }
+  // Keep the original pages intact when the template has no safe space.
+  const receipt=doc.addPage([595,842]);
+  let y=790;
+  function line(s,size=12){const safe=String(s).replace(/[^\x20-\x7E]/g,'?');receipt.drawText(safe.slice(0,90),{x:40,y,size,font});y-=size+10}
+  line('Courier handover confirmation',18);line('Manifest: '+snapshot.manifest);
+  line('Courier: '+snapshot.courier);line('Pickup: '+when.toISOString());
+  line('Total picked: '+snapshot.rows.filter(r=>r.scanned).length+' / '+snapshot.rows.length);
+  line('FE name: '+$('fe').value.trim());line('FE phone: '+$('phone').value.trim());
+  line('Pending: '+snapshot.rows.filter(r=>!r.scanned).length);
+  line(placed?'FE signature also placed on manifest.':'FE signature');
+  receipt.drawImage(img,{x:40,y:y-65,width:195,height:65});
+  return b64(await doc.save());
+}
+$('complete').onclick=async()=>{
+  const targets=open_().map(d=>d.manifest);
+  if(!targets.length)return;
+  const feName=$('fe').value.trim(),phone=$('phone').value.trim();
+  if(!feName||!/^\+?[0-9 ()-]{7,20}$/.test(phone)||!signed)return say('Enter FE name, valid phone and signature.');
+  if(flushing||queue.some(q=>targets.includes(q.manifest)))return say('Sync queued scans before handover.');
+  $('complete').disabled=true;let finished=0;
+  try{
+    await load();
+    const left=m=>data[m].rows.filter(r=>!r.scanned).map(r=>r.awb);
+    if(targets.some(m=>left(m).length)&&!$('ack').checked)throw Error('Acknowledge pending parcels before signing.');
+    const when=new Date(),signature=canvas.toDataURL('image/png');
+    for(const m of targets){
+      if(data[m].state!=='Open')continue;
+      say('Preparing signed PDF for '+m+' ('+(finished+1)+' of '+targets.length+')…');
+      const pending=left(m),pdf=await signedPdf(data[m],when,signature);
+      await api('complete',{manifest:m,feName,phone,signature,pdf,pending,ack:$('ack').checked});
+      finished++;
+    }
+    clearSig();$('fe').value=$('phone').value='';saveDraft();await manifests();await load();say('Handover completed for '+finished+' manifest(s).');
+  }catch(e){
+    await manifests().then(load).catch(()=>{});
+    say((finished?finished+' manifest(s) completed. Press again for the rest. ':'')+e.message);
+  }finally{$('complete').disabled=false}
+};
+setInterval(()=>{if(open_().length&&!flushing&&!queue.length)load().catch(()=>{})},30000);
+drawList();render();drawBatch();screen_();
+if(cfg.url&&cfg.key)manifests().then(load).then(()=>say('Connected.')).then(flush).catch(e=>say('Showing saved data. '+e.message));
