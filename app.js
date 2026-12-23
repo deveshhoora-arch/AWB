@@ -247,8 +247,10 @@ $('padDone').onclick=()=>{
   if(box){
     const m=8*ratio(),x=Math.max(0,box[0]-m),y=Math.max(0,box[1]-m);
     const w=Math.min(big.width,box[2]+m)-x,h=Math.min(big.height,box[3]+m)-y;
-    const k=Math.min(canvas.width/w,canvas.height/h,2);
-    clearSig();ctx.drawImage(big,x,y,w,h,(canvas.width-w*k)/2,(canvas.height-h*k)/2,w*k,h*k);signed=true;
+    // On an upright phone the FE writes bottom to top, so turn a tall signature upright.
+    const turn=big.height>big.width&&h>w,tw=turn?h:w,th=turn?w:h,k=Math.min(canvas.width/tw,canvas.height/th,2);
+    clearSig();ctx.save();ctx.translate(canvas.width/2,canvas.height/2);if(turn)ctx.rotate(Math.PI/2);
+    ctx.drawImage(big,x,y,w,h,-w*k/2,-h*k/2,w*k,h*k);ctx.restore();signed=true;
   }
   $('pad').close();
 };
