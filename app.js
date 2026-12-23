@@ -254,14 +254,32 @@ $('padDone').onclick=()=>{
   }
   $('pad').close();
 };
+// Cut the blank margin off the signature so it fills the line on the manifest.
+async function trimInk(url){
+  const im=new Image();im.src=url;await im.decode();
+  const c=document.createElement('canvas');c.width=im.width;c.height=im.height;
+  const g=c.getContext('2d');g.drawImage(im,0,0);const d=g.getImageData(0,0,c.width,c.height).data;
+  let l=c.width,t=c.height,r=0,b=0;
+  for(let y=0;y<c.height;y++)for(let x=0;x<c.width;x++)if(d[(y*c.width+x)*4+3]>20){l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y)}
+  if(r<=l||b<=t)return url;
+  const out=document.createElement('canvas');out.width=r-l+1;out.height=b-t+1;
+  out.getContext('2d').drawImage(c,l,t,out.width,out.height,0,0,out.width,out.height);
+  return out.toDataURL('image/png');
+}
 async function signedPdf(snapshot, when, signature){
   const original=await api('original',{manifest:snapshot.manifest});
   const bytes=Uint8Array.from(atob(original.pdf),c=>c.charCodeAt(0));
   const doc=await PDFLib.PDFDocument.load(bytes);
   const parsed=await pdfDoc(bytes.slice());
   const font=await doc.embedFont(PDFLib.StandardFonts.Helvetica);
-  const img=await doc.embedPng(signature);
-  let marked=new Set(),footer=null;
+  const img=await doc.embedPng(await trimInk(signature));
+  let marked=new Set();
+  const clean=t=>String(t).replace(/\s/g,' ').replace(/[^\x20-\x7E]/g,'?');
+  const picked=snapshot.rows.filter(r=>r.scanned).length;
+  const pickupTime=clean(when.toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true}));
+  // What goes on each blank line of the courier's box, found by its printed label.
+  const blanks={pickuptime:pickupTime,fename:clean($('fe').value.trim()),fesignature:img,fephone:clean($('phone').value.trim()),totalitemspicked:picked+' / '+snapshot.rows.length};
+  const filled=new Set();
   for(let n=0;n<parsed.numPages;n++){
     const p=await parsed.getPage(n+1),items=(await p.getTextContent()).items;
     const page=doc.getPage(n);
@@ -280,27 +298,32 @@ async function signedPdf(snapshot, when, signature){
         }
       }
     }
-    const label=items.find(i=>/^FE Signature\s*:?$/i.test(i.str.trim()));
-    if(label)footer={page,items,label};
+    // Blank lines start about 17.6% of the page width to the right of their label and are 22% wide.
+    const W=page.getWidth(),unit=W/595;
+    for(const item of items){
+      const name=item.str.toLowerCase().replace(/[^a-z]/g,''),value=blanks[name];
+      if(!value)continue;
+      const x=item.transform[4]+W*.176+4*unit,y=item.transform[5],room=W*.222-8*unit;
+      if(value===img){
+        const k=Math.min(room/img.width,21*unit/img.height);
+        page.drawImage(img,{x:x+(room-img.width*k)/2,y:y+3*unit,width:img.width*k,height:img.height*k});
+      }else{
+        const size=Math.min(10*unit,room/font.widthOfTextAtSize(value,1));
+        page.drawText(value,{x,y:y+5*unit,size,font});
+      }
+      filled.add(name);
+    }
   }
-  // A signature can be placed in a clearly empty area after its label.
-  let placed=false;
-  if(footer){
-    const {page,items,label}=footer,x=label.transform[4]+label.width+5,y=label.transform[5]-10;
-    const w=Math.min(90,page.getWidth()-x-5),h=28;
-    const collision=items.some(i=>i!==label&&i.str.trim()&&i.transform[4]<x+w&&i.transform[4]+i.width>x&&i.transform[5]>y&&i.transform[5]<y+h);
-    if(w>45&&y>0&&!collision){page.drawImage(img,{x,y,width:w,height:h});placed=true}
-  }
-  // Keep the original pages intact when the template has no safe space.
+  // A summary page follows the filled manifest.
   const receipt=doc.addPage([595,842]);
   let y=790;
   function line(s,size=12){const safe=String(s).replace(/[^\x20-\x7E]/g,'?');receipt.drawText(safe.slice(0,90),{x:40,y,size,font});y-=size+10}
   line('Courier handover confirmation',18);line('Manifest: '+snapshot.manifest);
-  line('Courier: '+snapshot.courier);line('Pickup: '+when.toISOString());
+  line('Courier: '+snapshot.courier);line('Pickup: '+pickupTime);
   line('Total picked: '+snapshot.rows.filter(r=>r.scanned).length+' / '+snapshot.rows.length);
   line('FE name: '+$('fe').value.trim());line('FE phone: '+$('phone').value.trim());
   line('Pending: '+snapshot.rows.filter(r=>!r.scanned).length);
-  line(placed?'FE signature also placed on manifest.':'FE signature');
+  line(filled.size===5?'FE signature':'Some manifest fields were not found. FE signature');
   receipt.drawImage(img,{x:40,y:y-65,width:195,height:65});
   return b64(await doc.save());
 }
