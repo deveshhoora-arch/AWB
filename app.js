@@ -12,7 +12,8 @@ const partners={delhi:'Delhivery',shadow:'Shadowfax',ekart:'Ekart',xpressbees:'X
 const canon=c=>{const k=String(c).toLowerCase().replace(/[^a-z]/g,''),p=Object.keys(partners).find(x=>k.startsWith(x));return p?partners[p]:String(c).trim()};
 const courierKey=c=>canon(c).toLowerCase();
 const chosen=()=>selected.map(id=>data[id]).filter(Boolean);
-const open_=()=>chosen().filter(d=>d.state==='Open');
+const open_=()=>chosen().filter(d=>d.state!=='Completed');
+const fresh=d=>d.rows.filter(r=>r.scanned&&!r.handed);
 async function api(action,extra={}){
   if(!cfg.url||!cfg.key)throw Error('Connect in settings first.');
   const r=await fetch(cfg.url,{method:'POST',body:JSON.stringify({action,key:cfg.key,...extra})});
@@ -22,17 +23,21 @@ async function api(action,extra={}){
 let oldShown=10,signedShown=10;
 const completed=()=>list.filter(m=>m.state==='Completed').reverse().sort((a,b)=>String(b.time||'').localeCompare(String(a.time||'')));
 function moreButton(id,total,shown){$(id).hidden=total<=shown;$(id).textContent='Show more ('+(total-shown)+' left)'}
+// One line per pickup, so a manifest collected in two visits shows both signed PDFs.
 function drawSigned(){
-  const all=completed(),rows=all.slice(0,signedShown);
+  const all=list.flatMap(m=>(m.handovers||[]).map(h=>({...h,id:m.id,courier:m.courier,state:m.state}))).sort((a,b)=>String(b.time).localeCompare(String(a.time)));
+  const rows=all.slice(0,signedShown);
   moreButton('signedMore',all.length,signedShown);
   if(!rows.length){$('signedList').textContent='No signed manifests yet.';return}
   const table=document.createElement('table');
   const add=(tag,values)=>{const tr=table.insertRow();for(const v of values){const c=document.createElement(tag);c.append(v);tr.append(c)}};
   add('th',['Signed PDF','Courier','Pickup time']);
-  for(const m of rows){
-    let link=m.id;
-    if(m.url){link=document.createElement('a');link.href=m.url;link.target='_blank';link.rel='noopener';link.textContent=m.id}
-    add('td',[link,canon(m.courier),m.time?new Date(m.time).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true}):'Not available']);
+  for(const h of rows){
+    const link=document.createElement(h.url?'a':'span');link.textContent=h.id;
+    if(h.url){link.href=h.url;link.target='_blank';link.rel='noopener'}
+    const note=document.createElement('small');note.style.display='block';note.textContent=h.count+' parcel(s)'+(h.state==='Partial'?', partial':'');
+    const cell=document.createElement('div');cell.append(link,note);
+    add('td',[cell,canon(h.courier),new Date(h.time).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true})]);
   }
   $('signedList').replaceChildren(table);
 }
@@ -54,11 +59,11 @@ function drawList(){
     label.className='pick';box.type='checkbox';box.value=m.id;box.checked=selected.includes(m.id);
     box.disabled=!!first&&courierKey(m.courier)!==courierKey(first.courier);
     box.onchange=()=>select(box.checked?[...selected,m.id]:selected.filter(x=>x!==m.id));
-    span.textContent=m.id+' · '+canon(m.courier)+' · '+m.state;label.append(box,span);
-    $(m.state==='Open'?'manlist':'oldlist').append(label);
+    span.textContent=m.id+' · '+canon(m.courier)+' · '+m.state+(m.state==='Partial'?' ('+(m.total-m.picked)+' pending)':'');label.append(box,span);
+    $(m.state==='Completed'?'oldlist':'manlist').append(label);
   }
   if(!$('manlist').children.length)$('manlist').textContent=list.length?'No open manifests.':'No manifests loaded yet.';
-  const openList=list.filter(m=>m.state==='Open');
+  const openList=list.filter(m=>m.state!=='Completed');
   $('groups').replaceChildren(...[...new Set(openList.map(m=>canon(m.courier)))].map(c=>{
     const ids=openList.filter(m=>canon(m.courier)===c).map(m=>m.id),b=document.createElement('button');
     b.className='plain';b.textContent='Select all open '+c+' ('+ids.length+')';b.onclick=()=>select(ids);return b}));
@@ -87,7 +92,7 @@ function render(){
   $('total').textContent=rows.length;$('done').textContent=done.length;$('left').textContent=left.length;
   const tag=r=>all.length>1?' · '+r.manifest:'';
   for(const [id,rs] of [['pending',left],['scanned',done]])
-    $(id).replaceChildren(...rs.map(r=>item(r.awb+tag(r)+(r.time?' · '+new Date(r.time).toLocaleString():''))));
+    $(id).replaceChildren(...rs.map(r=>item(r.awb+tag(r)+((r.handed?' · already picked up':'')+(r.time?' · '+new Date(r.time).toLocaleString():'')))));
   const mine=recent.filter(r=>selected.includes(r.manifest));
   const status=r=>queue.some(q=>q.manifest===r.manifest&&q.awb===r.awb)?'Waiting to sync':'✓ Saved to sheet';
   $('recent').replaceChildren(...mine.map(r=>item(r.awb+' · '+r.manifest+' · '+new Date(r.time).toLocaleTimeString()+' · '+status(r))));
@@ -234,7 +239,7 @@ function scan(v){
   const awb=v.trim();if(!open_().length||!awb)return;
   const hits=chosen().flatMap(d=>d.rows.filter(r=>r.awb===awb).map(r=>({d,r})));
   if(!hits.length){say('Invalid AWB for the selected manifests: '+awb);return}
-  const hit=hits.find(h=>h.d.state==='Open'&&!h.r.scanned);
+  const hit=hits.find(h=>h.d.state!=='Completed'&&!h.r.scanned);
   if(!hit){say('Duplicate or locked scan: '+awb);return}
   const time=new Date().toISOString(),manifest=hit.d.manifest;
   queue.push({manifest,awb,time});saveQ();hit.r.scanned=true;hit.r.time=time;
@@ -308,7 +313,7 @@ async function signedPdf(snapshot, when, signature){
   const img=await doc.embedPng(await trimInk(signature));
   let marked=new Set();
   const clean=t=>String(t).replace(/\s/g,' ').replace(/[^\x20-\x7E]/g,'?');
-  const picked=snapshot.rows.filter(r=>r.scanned).length;
+  const picked=fresh(snapshot).length,earlier=snapshot.rows.filter(r=>r.handed).length;
   const pickupTime=clean(when.toLocaleString('en-IN',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true}));
   // What goes on each blank line of the courier's box, found by its printed label.
   const blanks={pickuptime:pickupTime,fename:clean($('fe').value.trim()),fesignature:img,fephone:clean($('phone').value.trim()),totalitemspicked:picked+' / '+snapshot.rows.length};
@@ -324,7 +329,8 @@ async function signedPdf(snapshot, when, signature){
       if(row&&!marked.has(row.awb)){
         // Draw a small status mark just to the left of the AWB text.
         const x=item.transform[4]+layout.tickX,y=item.transform[5]+layout.tickY;
-        const color=row.scanned?PDFLib.rgb(0,.45,.22):PDFLib.rgb(.75,.1,.1);
+        // Green: collected now. Grey: collected on an earlier visit. Red: still pending.
+        const color=row.handed?PDFLib.rgb(.45,.45,.45):row.scanned?PDFLib.rgb(0,.45,.22):PDFLib.rgb(.75,.1,.1);
         if(x>4){
           if(row.scanned){
             page.drawLine({start:{x,y:y+2},end:{x:x+3,y:y-1},thickness:1,color});
@@ -356,7 +362,8 @@ async function signedPdf(snapshot, when, signature){
   function line(s,size=12){const safe=String(s).replace(/[^\x20-\x7E]/g,'?');receipt.drawText(safe.slice(0,90),{x:40,y,size,font});y-=size+10}
   line('Courier handover confirmation',18);line('Manifest: '+snapshot.manifest);
   line('Courier: '+snapshot.courier);line('Pickup: '+pickupTime);
-  line('Total picked: '+snapshot.rows.filter(r=>r.scanned).length+' / '+snapshot.rows.length);
+  line('Picked up in this handover: '+picked+' / '+snapshot.rows.length);
+  if(earlier)line('Picked up earlier: '+earlier);
   line('FE name: '+$('fe').value.trim());line('FE phone: '+$('phone').value.trim());
   line('Pending: '+snapshot.rows.filter(r=>!r.scanned).length);
   line(filled.size===5?'FE signature':'Some manifest fields were not found. FE signature');
@@ -373,20 +380,22 @@ $('complete').onclick=async()=>{
   try{
     await load();
     const left=m=>data[m].rows.filter(r=>!r.scanned).map(r=>r.awb);
-    if(targets.some(m=>left(m).length)&&!$('ack').checked)throw Error('Acknowledge pending parcels before signing.');
+    // Manifests with nothing newly scanned stay as they are.
+    const ready=targets.filter(m=>data[m].state!=='Completed'&&fresh(data[m]).length);
+    if(!ready.length)throw Error('Scan at least one parcel before handover.');
+    if(ready.some(m=>left(m).length)&&!$('ack').checked)throw Error('Acknowledge pending parcels before signing.');
     const when=new Date(),signature=canvas.toDataURL('image/png');
     // The saved image gets a white background so it is readable in Drive; the PDF keeps the clear one.
     const white=document.createElement('canvas');white.width=canvas.width;white.height=canvas.height;
     const wx=white.getContext('2d');wx.fillStyle='#fff';wx.fillRect(0,0,white.width,white.height);wx.drawImage(canvas,0,0);
     const saved=white.toDataURL('image/png');
-    for(const m of targets){
-      if(data[m].state!=='Open')continue;
-      say('Preparing signed PDF for '+m+' ('+(finished+1)+' of '+targets.length+')…');
+    for(const m of ready){
+      say('Preparing signed PDF for '+m+' ('+(finished+1)+' of '+ready.length+')…');
       const pending=left(m),pdf=await signedPdf(data[m],when,signature);
       await api('complete',{manifest:m,feName,phone,signature:saved,pdf,pending,ack:$('ack').checked});
       finished++;
     }
-    clearSig();$('fe').value=$('phone').value='';saveDraft();await manifests();await load();say('Handover completed for '+finished+' manifest(s).');
+    clearSig();$('fe').value=$('phone').value='';saveDraft();await manifests();await load();$('ack').checked=false;say('Handover saved for '+finished+' manifest(s).'+(ready.some(m=>data[m].state==='Partial')?' Pending parcels remain under Partial.':''));
   }catch(e){
     await manifests().then(load).catch(()=>{});
     say((finished?finished+' manifest(s) completed. Press again for the rest. ':'')+e.message);
