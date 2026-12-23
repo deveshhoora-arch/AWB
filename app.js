@@ -93,14 +93,17 @@ const closable=()=>open_().filter(d=>d.rows.some(r=>r.reason)&&d.rows.every(r=>r
 async function setReason(manifest,awb,reason){
   try{data[manifest]=await api('exception',{manifest,awb,reason});keep();await manifests();await load();
     say(reason?awb+' removed: '+reason:awb+' is pending again.');return true;
-  }catch(e){say(e.message)}
+  }catch(e){
+    const text=/Unknown action/.test(e.message)?'Apps Script is still running the old code. Paste the new Code.gs and deploy it as a New version.':e.message;
+    say(text);alert('Not removed: '+text);
+  }
 }
 $('exSave').onclick=async()=>{
   const awb=$('exAwb').value.trim(),reason=$('exReason').value.trim();
   if(!awb||!reason)return say('Type the AWB and the reason.');
   const hits=open_().flatMap(d=>d.rows.filter(r=>r.awb.toLowerCase()===awb.toLowerCase()).map(r=>({d,r})));
   const hit=hits.find(h=>!h.r.scanned&&!h.r.reason);
-  if(!hit)return say(hits.length?awb+' is already scanned or removed.':'Invalid AWB for the selected manifests: '+awb);
+  if(!hit){const text=hits.length?awb+' is already scanned or removed.':'Invalid AWB for the selected manifests: '+awb;say(text);return alert(text)}
   const last=hit.d.rows.every(r=>r===hit.r||r.handed||(r.reason&&!r.scanned));
   if(last&&!confirm('Nothing else is left on '+hit.d.manifest+'. Remove '+hit.r.awb+' and close the manifest? This cannot be undone.'))return;
   $('exSave').disabled=true;
