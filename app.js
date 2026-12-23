@@ -18,7 +18,21 @@ async function api(action,extra={}){
   const r=await fetch(cfg.url,{method:'POST',body:JSON.stringify({action,key:cfg.key,...extra})});
   const j=await r.json();if(!j.ok)throw Error(j.error||'Request failed');return j;
 }
+function drawSigned(){
+  const rows=list.filter(m=>m.state==='Completed').sort((a,b)=>String(b.time||'').localeCompare(String(a.time||'')));
+  if(!rows.length){$('signedList').textContent='No signed manifests yet.';return}
+  const table=document.createElement('table');
+  const add=(tag,values)=>{const tr=table.insertRow();for(const v of values){const c=document.createElement(tag);c.append(v);tr.append(c)}};
+  add('th',['Signed PDF','Courier','Pickup time']);
+  for(const m of rows){
+    let link=m.id;
+    if(m.url){link=document.createElement('a');link.href=m.url;link.target='_blank';link.rel='noopener';link.textContent=m.id}
+    add('td',[link,canon(m.courier),m.time?new Date(m.time).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true}):'Not available']);
+  }
+  $('signedList').replaceChildren(table);
+}
 function drawList(){
+  drawSigned();
   const first=list.find(m=>selected.includes(m.id));
   $('manlist').replaceChildren();$('oldlist').replaceChildren();
   for(const m of list){
@@ -66,7 +80,6 @@ function render(){
   $('last').hidden=!mine.length;
   if(mine.length){const b=document.createElement('b'),s=document.createElement('small');b.textContent=mine[0].awb;
     s.textContent=mine[0].manifest+' · '+new Date(mine[0].time).toLocaleString()+' · '+status(mine[0]);$('last').replaceChildren('Last scan',b,s)}
-  $('final').replaceChildren(...all.filter(d=>d.finalUrl).map(d=>{const a=document.createElement('a');a.href=d.finalUrl;a.target='_blank';a.rel='noopener';a.textContent='Open signed PDF for '+d.manifest;a.style.display='block';return a}));
 }
 async function select(ids){
   await stop();selected=ids;keep();clearSig();$('ack').checked=false;drawList();render();
@@ -174,12 +187,16 @@ store('get').then(async b=>{
   }
   keepBatch();drawBatch();
 });
-function screen_(){const up=location.hash==='#upload';
-  $('uploadScreen').hidden=!up;$('dispatchScreen').hidden=up;
-  $('tabUpload').setAttribute('aria-current',up?'page':'false');$('tabDispatch').setAttribute('aria-current',up?'false':'page');
-  if(up)stop();
+function screen_(){const tab=['#upload','#signed'].includes(location.hash)?location.hash.slice(1):'dispatch';
+  for(const name of ['dispatch','upload','signed']){
+    $(name+'Screen').hidden=name!==tab;
+    $('tab'+name[0].toUpperCase()+name.slice(1)).setAttribute('aria-current',name===tab?'page':'false');
+  }
+  if(tab!=='dispatch')stop();
+  if(tab==='signed'&&cfg.url&&cfg.key)manifests().catch(e=>say('Showing saved list. '+e.message));
 }
-$('tabUpload').onclick=()=>location.hash='upload';$('tabDispatch').onclick=()=>location.hash='dispatch';
+for(const name of ['Dispatch','Upload','Signed'])$('tab'+name).onclick=()=>location.hash=name.toLowerCase();
+$('signedRefresh').onclick=()=>manifests().then(()=>say('Refreshed.')).catch(e=>say(e.message));
 window.addEventListener('hashchange',screen_);
 const fields=['fe','phone'];
 const saveDraft=()=>put('hd.draft',Object.fromEntries(fields.map(k=>[k,$(k).value])));
