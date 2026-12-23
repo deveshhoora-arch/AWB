@@ -89,6 +89,12 @@ async function pdfDoc(bytes){
   pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
   return pdfjsLib.getDocument({data:bytes,isEvalSupported:false}).promise;
 }
+// Courier names can contain digits and hyphens. The "To Be Filled By" line has the full name on one line.
+function courierName(text){
+  const m=text.match(/To\s+Be\s+Filled\s+By\s+(.+?)\s+Logistics\s+Executive/i)
+    ||text.match(/Courier\s*:\s*(.+?)(?=\s{2,}|\s+(?:Manifest|Total|Seller|Date|Generated|S\.?\s?no)\b|\s*$)/i);
+  return m?m[1].replace(/\s+/g,' ').trim():'';
+}
 async function read(file){
   const pdf=await pdfDoc(await file.arrayBuffer());let text='',awbs=[],col=null;
   for(let n=1;n<=pdf.numPages;n++){
@@ -103,7 +109,7 @@ async function read(file){
     }
   }
   return {awbs:[...new Set(awbs)],id:(text.match(/Manifest ID\s*:?\s*([A-Z0-9-]+)/i)||[])[1]||'',
-    courier:(text.match(/Courier\s*:\s*([A-Za-z ]+?)(?=\s{2,}|\s+(?:Manifest|Seller|Date)|$)/i)||[])[1]||'',
+    courier:courierName(text),
     count:(text.match(/Total shipments to dispatch\s*:?\s*(\d+)/i)||[])[1]};
 }
 const b64=bytes=>{let s='';const b=new Uint8Array(bytes);for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(s)};
@@ -160,7 +166,14 @@ $('saveAll').onclick=async()=>{
   saving=false;drawBatch();await manifests().catch(()=>{});
   say(saved+' of '+total+' saved.'+(batch.length?' Check the ones still listed.':' Open Dispatch to scan them.'));
 };
-store('get').then(b=>{if(b){batch=[...b,...batch];drawBatch()}});
+store('get').then(async b=>{
+  if(!b)return;batch=[...b,...batch];drawBatch();
+  // Fill couriers that an earlier version could not read.
+  for(const m of batch.filter(m=>!m.courier)){
+    try{m.courier=canon((await read(m.file)).courier);if(m.courier)delete m.error}catch(e){}
+  }
+  keepBatch();drawBatch();
+});
 function screen_(){const up=location.hash==='#upload';
   $('uploadScreen').hidden=!up;$('dispatchScreen').hidden=up;
   $('tabUpload').setAttribute('aria-current',up?'page':'false');$('tabDispatch').setAttribute('aria-current',up?'false':'page');
