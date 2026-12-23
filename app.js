@@ -45,7 +45,7 @@ function drawSummary(){
   // Totals need the updated Code.gs; until then show a dash rather than a wrong zero.
   const known=list.every(m=>m.total!==undefined);
   const total=list.reduce((n,m)=>n+(m.total||0),0),picked=list.reduce((n,m)=>n+(m.picked||0),0);
-  $('sumTotal').textContent=known?total:'–';$('sumPicked').textContent=known?picked:'–';$('sumPending').textContent=known?total-picked:'–';
+  $('sumTotal').textContent=known?total:'–';$('sumPicked').textContent=known?picked:'–';$('sumPending').textContent=known?total-picked-list.reduce((n,m)=>n+(m.removed||0),0):'–';
 }
 function drawList(){
   drawSummary();
@@ -59,7 +59,7 @@ function drawList(){
     label.className='pick';box.type='checkbox';box.value=m.id;box.checked=selected.includes(m.id);
     box.disabled=!!first&&courierKey(m.courier)!==courierKey(first.courier);
     box.onchange=()=>select(box.checked?[...selected,m.id]:selected.filter(x=>x!==m.id));
-    span.textContent=m.id+' · '+canon(m.courier)+' · '+m.state+(m.state==='Partial'?' ('+(m.total-m.picked)+' pending)':'');label.append(box,span);
+    span.textContent=m.id+' · '+canon(m.courier)+' · '+m.state+(m.state==='Partial'?' ('+(m.total-m.picked-(m.removed||0))+' pending)':'');label.append(box,span);
     $(m.state==='Completed'?'oldlist':'manlist').append(label);
   }
   if(!$('manlist').children.length)$('manlist').textContent=list.length?'No open manifests.':'No manifests loaded yet.';
@@ -82,11 +82,68 @@ async function load(){
   }));
   keep();render();
 }
+function drawRemoved(rows,left){
+  const keepValue=$('exAwb').value;
+  $('exAwb').replaceChildren(new Option('Choose pending AWB',''),...left.map(r=>new Option(r.awb+' · '+r.manifest,r.manifest+'|'+r.awb)));
+  $('exAwb').value=keepValue;if($('exAwb').selectedIndex<0)$('exAwb').value='';
+  $('removed').replaceChildren(...rows.filter(r=>r.reason&&!r.scanned).map(r=>{
+    const li=item(r.awb+' · '+r.manifest+' · '+r.reason);
+    if(data[r.manifest].state!=='Completed'){const b=document.createElement('button');b.className='plain';b.textContent='Undo';b.onclick=()=>setReason(r.manifest,r.awb,'');li.append(b)}
+    return li}));
+  $('close').hidden=!closable().length;
+}
+const closable=()=>open_().filter(d=>d.rows.some(r=>r.reason)&&d.rows.every(r=>r.handed||(r.reason&&!r.scanned)));
+async function setReason(manifest,awb,reason){
+  try{data[manifest]=await api('exception',{manifest,awb,reason});keep();await manifests();await load();
+    say(reason?awb+' removed: '+reason:awb+' is pending again.');return true;
+  }catch(e){say(e.message)}
+}
+$('exSave').onclick=async()=>{
+  const [manifest,awb]=$('exAwb').value.split('|'),type=$('exReason').value,note=$('exNote').value.trim();
+  if(!awb||!type)return say('Choose the AWB and the reason.');
+  $('exSave').disabled=true;
+  if(await setReason(manifest,awb,note?type+': '+note:type)){$('exReason').value=$('exNote').value=''}
+  $('exSave').disabled=false;
+};
+// Strike through a removed AWB wherever its text is found on the page.
+function strike(page,item){
+  const x=item.transform[4],y=item.transform[5]+Math.abs(item.transform[3])*.35;
+  page.drawLine({start:{x:x-2,y},end:{x:x+item.width+2,y},thickness:1.2,color:PDFLib.rgb(.75,.1,.1)});
+}
+// Starts from the last signed PDF, so earlier signatures stay on it.
+async function closedPdf(snapshot){
+  const src=await api('original',{manifest:snapshot.manifest,latest:true});
+  const bytes=Uint8Array.from(atob(src.pdf),c=>c.charCodeAt(0));
+  const doc=await PDFLib.PDFDocument.load(bytes),parsed=await pdfDoc(bytes.slice());
+  for(let n=0;n<parsed.numPages;n++){
+    for(const item of (await(await parsed.getPage(n+1)).getTextContent()).items)
+      if(snapshot.rows.some(r=>r.reason&&!r.scanned&&r.awb===item.str.trim()))strike(doc.getPage(n),item);
+  }
+  removedPage(doc,await doc.embedFont(PDFLib.StandardFonts.Helvetica),snapshot);
+  return b64(await doc.save());
+}
+function removedPage(doc,font,snapshot){
+  const rows=snapshot.rows.filter(r=>r.reason&&!r.scanned);
+  let page,y=0;
+  for(const [i,r] of rows.entries()){
+    if(y<50){page=doc.addPage([595,842]);y=790;page.drawText('Removed parcels - '+snapshot.manifest,{x:40,y,size:16,font});y-=30}
+    page.drawText((i+1+'. '+r.awb+' - '+r.reason).replace(/[^\x20-\x7E]/g,'?'),{x:40,y,size:10,font});y-=18;
+  }
+}
+$('close').onclick=async()=>{
+  $('close').disabled=true;
+  try{await load();
+    for(const d of closable()){say('Closing '+d.manifest+'…');await api('close',{manifest:d.manifest,pdf:await closedPdf(d)})}
+    await manifests();await load();say('Manifest closed.');
+  }catch(e){say(e.message)}
+  $('close').disabled=false;
+};
 function item(text){const li=document.createElement('li');li.textContent=text;return li}
 function render(){
   const all=chosen(), isOpen=open_().length>0;
   const rows=all.flatMap(d=>d.rows.map(r=>({...r,manifest:d.manifest})));
-  const done=rows.filter(r=>r.scanned), left=rows.filter(r=>!r.scanned);
+  const done=rows.filter(r=>r.scanned), left=rows.filter(r=>!r.scanned&&!r.reason);
+  drawRemoved(rows,left);
   $('active').hidden=!all.length;$('handover').hidden=$('scanArea').hidden=!isOpen;
   $('title').textContent=all.length===1?all[0].manifest+' · '+canon(all[0].courier)+' · '+all[0].state:all.length?all.length+' manifests · '+canon(all[0].courier):'';
   $('total').textContent=rows.length;$('done').textContent=done.length;$('left').textContent=left.length;
@@ -228,7 +285,7 @@ async function flush(){
   if(flushing)return;flushing=true;let rejected='';
   try{while(queue.length){const q=queue[0];
       try{await api('scan',{manifest:q.manifest,awb:q.awb,time:q.time})}
-      catch(e){if(!/locked|not on this manifest|Select an existing/i.test(e.message))throw e;
+      catch(e){if(!/locked|was removed|not on this manifest|Select an existing/i.test(e.message))throw e;
         rejected='Not saved: '+q.awb+' ('+e.message+')';recent=recent.filter(r=>!(r.awb===q.awb&&r.manifest===q.manifest))}
       queue.shift();saveQ();keep();render();
     }
@@ -239,8 +296,8 @@ function scan(v){
   const awb=v.trim();if(!open_().length||!awb)return;
   const hits=chosen().flatMap(d=>d.rows.filter(r=>r.awb===awb).map(r=>({d,r})));
   if(!hits.length){say('Invalid AWB for the selected manifests: '+awb);return}
-  const hit=hits.find(h=>h.d.state!=='Completed'&&!h.r.scanned);
-  if(!hit){say('Duplicate or locked scan: '+awb);return}
+  const hit=hits.find(h=>h.d.state!=='Completed'&&!h.r.scanned&&!h.r.reason);
+  if(!hit){say(hits[0].r.reason&&!hits[0].r.scanned?awb+' was removed ('+hits[0].r.reason+'). Tap Undo first.':'Duplicate or locked scan: '+awb);return}
   const time=new Date().toISOString(),manifest=hit.d.manifest;
   queue.push({manifest,awb,time});saveQ();hit.r.scanned=true;hit.r.time=time;
   recent=[{awb,manifest,time},...recent].slice(0,50);keep();render();say('Queued '+awb+' on '+manifest);flush();
@@ -326,6 +383,7 @@ async function signedPdf(snapshot, when, signature){
     const page=doc.getPage(n);
     for(const item of items){
       const text=item.str.trim(),row=snapshot.rows.find(r=>r.awb===text);
+      if(row&&row.reason&&!row.scanned){strike(page,item);continue}
       if(row&&!marked.has(row.awb)){
         // Draw a small status mark just to the left of the AWB text.
         const x=item.transform[4]+layout.tickX,y=item.transform[5]+layout.tickY;
@@ -365,9 +423,10 @@ async function signedPdf(snapshot, when, signature){
   line('Picked up in this handover: '+picked+' / '+snapshot.rows.length);
   if(earlier)line('Picked up earlier: '+earlier);
   line('FE name: '+$('fe').value.trim());line('FE phone: '+$('phone').value.trim());
-  line('Pending: '+snapshot.rows.filter(r=>!r.scanned).length);
+  line('Pending: '+snapshot.rows.filter(r=>!r.scanned&&!r.reason).length);
   line(filled.size===5?'FE signature':'Some manifest fields were not found. FE signature');
   receipt.drawImage(img,{x:40,y:y-65,width:195,height:65});
+  removedPage(doc,font,snapshot);
   return b64(await doc.save());
 }
 $('complete').onclick=async()=>{
@@ -379,7 +438,7 @@ $('complete').onclick=async()=>{
   $('complete').disabled=true;let finished=0;
   try{
     await load();
-    const left=m=>data[m].rows.filter(r=>!r.scanned).map(r=>r.awb);
+    const left=m=>data[m].rows.filter(r=>!r.scanned&&!r.reason).map(r=>r.awb);
     // Manifests with nothing newly scanned stay as they are.
     const ready=targets.filter(m=>data[m].state!=='Completed'&&fresh(data[m]).length);
     if(!ready.length)throw Error('Scan at least one parcel before handover.');
