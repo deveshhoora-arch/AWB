@@ -35,9 +35,9 @@
 <div id="scanArea"><h2>Scan parcel</h2><button id="camera">Start camera</button><div id="reader"></div>
 <input id="code" placeholder="Enter AWB" autocomplete="off"><button id="scan">Record scan</button>
 <button id="retry">Sync queued scans</button>
-<h2>Remove from pending</h2><select id="exAwb" aria-label="Pending AWB"></select>
-<select id="exReason" aria-label="Reason"><option value="">Choose reason</option><option>Cancelled</option><option>NSZ</option><option>Exception</option></select>
-<input id="exNote" placeholder="Remarks (optional)" maxlength="80"><button id="exSave">Remove from pending</button></div>
+<h2>Remove from pending</h2><input id="exAwb" placeholder="Enter AWB to remove" autocomplete="off">
+<input id="exReason" placeholder="Reason, e.g. Cancelled, NSZ, Exception" maxlength="100" autocomplete="off">
+<button id="exSave">Remove from pending</button></div>
 <div id="last" hidden></div>
 <details open><summary>Recent scans</summary><ul id="recent"></ul></details>
 <details open><summary>Pending AWBs</summary><ul id="pending"></ul></details>
@@ -57,4 +57,4 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
-<script src="app.js?v=14"></script></body></html>
+<script src="app.js?v=15"></script></body></html>
