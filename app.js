@@ -223,6 +223,35 @@ function point(e){const r=canvas.getBoundingClientRect();return [(e.clientX-r.le
 canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drawing=true;ctx.beginPath();ctx.moveTo(...point(e));ctx.lineWidth=4;ctx.lineCap='round';ctx.strokeStyle='#13233d'};
 canvas.onpointermove=e=>{if(drawing){ctx.lineTo(...point(e));ctx.stroke();signed=true}};
 canvas.onpointerup=canvas.onpointercancel=()=>drawing=false;$('clear').onclick=clearSig;
+// Full-screen signing: on Done, the ink is cropped and fitted into the handover signature box.
+const big=$('big'),bx=big.getContext('2d');let box=null,pen=false;
+const ratio=()=>window.devicePixelRatio||1;
+function sizePad(){
+  const r=big.getBoundingClientRect(),w=Math.round(r.width*ratio()),h=Math.round(r.height*ratio());
+  if(!w||!h||(w===big.width&&h===big.height))return;
+  if(!big.width||!big.height)box=null;
+  const old=document.createElement('canvas');old.width=big.width;old.height=big.height;old.getContext('2d').drawImage(big,0,0);
+  const k=box?Math.min(1,w/old.width,h/old.height):1;big.width=w;big.height=h;
+  if(box){bx.drawImage(old,0,0,old.width*k,old.height*k);box=box.map(v=>v*k)}
+}
+function clearPad(){bx.clearRect(0,0,big.width,big.height);box=null;pen=false}
+function at(e){const r=big.getBoundingClientRect();return [(e.clientX-r.left)*big.width/r.width,(e.clientY-r.top)*big.height/r.height]}
+function grow([x,y]){box=box?[Math.min(box[0],x),Math.min(box[1],y),Math.max(box[2],x),Math.max(box[3],y)]:[x,y,x,y]}
+big.onpointerdown=e=>{big.setPointerCapture(e.pointerId);pen=true;const p=at(e);bx.beginPath();bx.moveTo(...p);bx.lineWidth=5*ratio();bx.lineCap=bx.lineJoin='round';bx.strokeStyle='#13233d'};
+big.onpointermove=e=>{if(!pen)return;const p=at(e);bx.lineTo(...p);bx.stroke();grow(p)};
+big.onpointerup=big.onpointercancel=()=>pen=false;
+$('zoom').onclick=()=>{$('pad').showModal();sizePad();clearPad()};
+window.addEventListener('resize',()=>{if($('pad').open)sizePad()});
+$('padClear').onclick=clearPad;$('padCancel').onclick=()=>$('pad').close();
+$('padDone').onclick=()=>{
+  if(box){
+    const m=8*ratio(),x=Math.max(0,box[0]-m),y=Math.max(0,box[1]-m);
+    const w=Math.min(big.width,box[2]+m)-x,h=Math.min(big.height,box[3]+m)-y;
+    const k=Math.min(canvas.width/w,canvas.height/h,2);
+    clearSig();ctx.drawImage(big,x,y,w,h,(canvas.width-w*k)/2,(canvas.height-h*k)/2,w*k,h*k);signed=true;
+  }
+  $('pad').close();
+};
 async function signedPdf(snapshot, when, signature){
   const original=await api('original',{manifest:snapshot.manifest});
   const bytes=Uint8Array.from(atob(original.pdf),c=>c.charCodeAt(0));
