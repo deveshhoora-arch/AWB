@@ -6,11 +6,14 @@
 </style></head><body><main>
 <h1>Hoora Dispatch</h1><p>Manifest scanning and courier handover</p>
 
-<nav><button id="tabUpload">Upload</button><button id="tabDispatch">Dispatch</button><button id="tabSigned">Signed</button></nav>
+<nav><button id="tabUpload">Dashboard</button><button id="tabDispatch">Dispatch</button><button id="tabSigned">Signed</button></nav>
 <section id="uploadScreen" hidden><h2>Upload manifests</h2>
 <label>Choose one or more manifest PDFs<input id="files" type="file" accept="application/pdf" multiple></label>
 <small>Check each AWB list against its PDF before saving.</small>
 <div id="batch"></div><button id="saveAll" hidden>Save all manifests</button></section>
+<section id="overview" hidden><h2>Parcel summary</h2><div class="grid">
+<div class="stat"><b id="sumTotal">–</b>Manifested</div><div class="stat"><b id="sumPicked">–</b>Picked up</div><div class="stat"><b id="sumPending">–</b>Pending</div></div>
+<small>All manifests. Parcels count as picked up after the courier handover is completed.</small></section>
 <section id="signedScreen" hidden><h2>Signed manifests</h2><div id="signedList"></div><button id="signedMore" class="plain" hidden></button><button id="signedRefresh">Refresh list</button></section>
 <div id="settingsBox" hidden><section><details id="setup"><summary>Connection settings</summary>
 <label>Apps Script web app URL<input id="url" type="url" placeholder="https://script.google.com/macros/s/.../exec"></label>
@@ -44,4 +47,4 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
-<script src="app.js?v=10"></script></body></html>
+<script src="app.js?v=12"></script></body></html>

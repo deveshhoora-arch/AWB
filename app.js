@@ -36,7 +36,14 @@ function drawSigned(){
   }
   $('signedList').replaceChildren(table);
 }
+function drawSummary(){
+  // Totals need the updated Code.gs; until then show a dash rather than a wrong zero.
+  const known=list.every(m=>m.total!==undefined);
+  const total=list.reduce((n,m)=>n+(m.total||0),0),picked=list.reduce((n,m)=>n+(m.picked||0),0);
+  $('sumTotal').textContent=known?total:'–';$('sumPicked').textContent=known?picked:'–';$('sumPending').textContent=known?total-picked:'–';
+}
 function drawList(){
+  drawSummary();
   drawSigned();
   const first=list.find(m=>selected.includes(m.id));
   $('manlist').replaceChildren();$('oldlist').replaceChildren();
@@ -159,7 +166,7 @@ function drawBatch(){
   }));
   $('saveAll').hidden=!batch.length;$('saveAll').disabled=$('files').disabled=saving;
   $('saveAll').textContent='Save all '+batch.length+' manifest(s)';
-  $('tabUpload').textContent='Upload'+(batch.length?' ('+batch.length+')':'');
+  $('tabUpload').textContent='Dashboard'+(batch.length?' ('+batch.length+')':'');
 }
 $('files').onchange=async()=>{
   const files=[...$('files').files];$('files').value='';
@@ -200,8 +207,9 @@ function screen_(){const tab=['#upload','#signed'].includes(location.hash)?locat
     $('tab'+name[0].toUpperCase()+name.slice(1)).setAttribute('aria-current',name===tab?'page':'false');
   }
   $('settingsBox').hidden=tab!=='signed';
+  $('overview').hidden=tab!=='upload';
   if(tab!=='dispatch')stop();
-  if(tab==='signed'&&cfg.url&&cfg.key)manifests().catch(e=>say('Showing saved list. '+e.message));
+  if(tab!=='dispatch'&&cfg.url&&cfg.key)manifests().catch(e=>say('Showing saved list. '+e.message));
 }
 for(const name of ['Dispatch','Upload','Signed'])$('tab'+name).onclick=()=>location.hash=name.toLowerCase();
 $('signedRefresh').onclick=()=>manifests().then(()=>say('Refreshed.')).catch(e=>say(e.message));
@@ -305,14 +313,17 @@ async function signedPdf(snapshot, when, signature){
   // What goes on each blank line of the courier's box, found by its printed label.
   const blanks={pickuptime:pickupTime,fename:clean($('fe').value.trim()),fesignature:img,fephone:clean($('phone').value.trim()),totalitemspicked:picked+' / '+snapshot.rows.length};
   const filled=new Set();
+  let layout={start:.176,width:.222,text:5,sig:3,tickX:-9,tickY:2};
   for(let n=0;n<parsed.numPages;n++){
     const p=await parsed.getPage(n+1),items=(await p.getTextContent()).items;
+    // Each platform draws its blank lines and AWB tick box in different places.
+    if(items.some(i=>/shiprocket/i.test(i.str)))layout={start:.137,width:.16,text:.5,sig:0,tickX:-12,tickY:6};
     const page=doc.getPage(n);
     for(const item of items){
       const text=item.str.trim(),row=snapshot.rows.find(r=>r.awb===text);
       if(row&&!marked.has(row.awb)){
         // Draw a small status mark just to the left of the AWB text.
-        const x=item.transform[4]-9,y=item.transform[5]+2;
+        const x=item.transform[4]+layout.tickX,y=item.transform[5]+layout.tickY;
         const color=row.scanned?PDFLib.rgb(0,.45,.22):PDFLib.rgb(.75,.1,.1);
         if(x>4){
           if(row.scanned){
@@ -328,13 +339,13 @@ async function signedPdf(snapshot, when, signature){
     for(const item of items){
       const name=item.str.toLowerCase().replace(/[^a-z]/g,''),value=blanks[name];
       if(!value)continue;
-      const x=item.transform[4]+W*.176+4*unit,y=item.transform[5],room=W*.222-8*unit;
+      const x=item.transform[4]+W*layout.start+4*unit,y=item.transform[5],room=W*layout.width-8*unit;
       if(value===img){
         const k=Math.min(room/img.width,21*unit/img.height);
-        page.drawImage(img,{x:x+(room-img.width*k)/2,y:y+3*unit,width:img.width*k,height:img.height*k});
+        page.drawImage(img,{x:x+(room-img.width*k)/2,y:y+layout.sig*unit,width:img.width*k,height:img.height*k});
       }else{
         const size=Math.min(10*unit,room/font.widthOfTextAtSize(value,1));
-        page.drawText(value,{x,y:y+5*unit,size,font});
+        page.drawText(value,{x,y:y+layout.text*unit,size,font});
       }
       filled.add(name);
     }
