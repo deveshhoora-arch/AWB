@@ -35,7 +35,7 @@ function drawSigned(){
   for(const h of rows){
     const link=document.createElement(h.url?'a':'span');link.textContent=h.id;
     if(h.url){link.href=h.url;link.target='_blank';link.rel='noopener'}
-    const note=document.createElement('small');note.style.display='block';note.textContent=h.count+' parcel(s)'+(h.state==='Partial'?', partial':'');
+    const note=document.createElement('small');note.style.display='block';note.textContent=(h.count?h.count+' parcel(s)':'closed, no new pickup')+(h.state==='Partial'?', partial':'');
     const cell=document.createElement('div');cell.append(link,note);
     add('td',[cell,canon(h.courier),new Date(h.time).toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true})]);
   }
@@ -83,9 +83,6 @@ async function load(){
   keep();render();
 }
 function drawRemoved(rows,left){
-  const keepValue=$('exAwb').value;
-  $('exAwb').replaceChildren(new Option('Choose pending AWB',''),...left.map(r=>new Option(r.awb+' · '+r.manifest,r.manifest+'|'+r.awb)));
-  $('exAwb').value=keepValue;if($('exAwb').selectedIndex<0)$('exAwb').value='';
   $('removed').replaceChildren(...rows.filter(r=>r.reason&&!r.scanned).map(r=>{
     const li=item(r.awb+' · '+r.manifest+' · '+r.reason);
     if(data[r.manifest].state!=='Completed'){const b=document.createElement('button');b.className='plain';b.textContent='Undo';b.onclick=()=>setReason(r.manifest,r.awb,'');li.append(b)}
@@ -99,16 +96,24 @@ async function setReason(manifest,awb,reason){
   }catch(e){say(e.message)}
 }
 $('exSave').onclick=async()=>{
-  const [manifest,awb]=$('exAwb').value.split('|'),type=$('exReason').value,note=$('exNote').value.trim();
-  if(!awb||!type)return say('Choose the AWB and the reason.');
+  const awb=$('exAwb').value.trim(),reason=$('exReason').value.trim();
+  if(!awb||!reason)return say('Type the AWB and the reason.');
+  const hits=open_().flatMap(d=>d.rows.filter(r=>r.awb.toLowerCase()===awb.toLowerCase()).map(r=>({d,r})));
+  const hit=hits.find(h=>!h.r.scanned&&!h.r.reason);
+  if(!hit)return say(hits.length?awb+' is already scanned or removed.':'Invalid AWB for the selected manifests: '+awb);
+  const last=hit.d.rows.every(r=>r===hit.r||r.handed||(r.reason&&!r.scanned));
+  if(last&&!confirm('Nothing else is left on '+hit.d.manifest+'. Remove '+hit.r.awb+' and close the manifest? This cannot be undone.'))return;
   $('exSave').disabled=true;
-  if(await setReason(manifest,awb,note?type+': '+note:type)){$('exReason').value=$('exNote').value=''}
+  if(await setReason(hit.d.manifest,hit.r.awb,reason)){
+    $('exAwb').value=$('exReason').value='';
+    if(last)await closeManifests(hit.d.manifest);
+  }
   $('exSave').disabled=false;
 };
 // Strike through a removed AWB wherever its text is found on the page.
-function strike(page,item){
+function strike(page,item,color=PDFLib.rgb(.75,.1,.1)){
   const x=item.transform[4],y=item.transform[5]+Math.abs(item.transform[3])*.35;
-  page.drawLine({start:{x:x-2,y},end:{x:x+item.width+2,y},thickness:1.2,color:PDFLib.rgb(.75,.1,.1)});
+  page.drawLine({start:{x:x-2,y},end:{x:x+item.width+2,y},thickness:1.2,color});
 }
 // Starts from the last signed PDF, so earlier signatures stay on it.
 async function closedPdf(snapshot){
@@ -130,21 +135,22 @@ function removedPage(doc,font,snapshot){
     page.drawText((i+1+'. '+r.awb+' - '+r.reason).replace(/[^\x20-\x7E]/g,'?'),{x:40,y,size:10,font});y-=18;
   }
 }
-$('close').onclick=async()=>{
+async function closeManifests(only){
   $('close').disabled=true;
   try{await load();
-    for(const d of closable()){say('Closing '+d.manifest+'…');await api('close',{manifest:d.manifest,pdf:await closedPdf(d)})}
-    await manifests();await load();say('Manifest closed.');
-  }catch(e){say(e.message)}
+    for(const d of closable().filter(d=>!only||d.manifest===only)){say('Closing '+d.manifest+'…');await api('close',{manifest:d.manifest,pdf:await closedPdf(d)});say(d.manifest+' closed.')}
+    await manifests();await load();
+  }catch(e){say('Not closed yet: '+e.message+' Tap Close manifest to retry.')}
   $('close').disabled=false;
-};
+}
+$('close').onclick=()=>closeManifests();
 function item(text){const li=document.createElement('li');li.textContent=text;return li}
 function render(){
   const all=chosen(), isOpen=open_().length>0;
   const rows=all.flatMap(d=>d.rows.map(r=>({...r,manifest:d.manifest})));
   const done=rows.filter(r=>r.scanned), left=rows.filter(r=>!r.scanned&&!r.reason);
   drawRemoved(rows,left);
-  $('active').hidden=!all.length;$('handover').hidden=$('scanArea').hidden=!isOpen;
+  $('active').hidden=!all.length;$('scanArea').hidden=!isOpen;$('handover').hidden=!isOpen||open_().length===closable().length;
   $('title').textContent=all.length===1?all[0].manifest+' · '+canon(all[0].courier)+' · '+all[0].state:all.length?all.length+' manifests · '+canon(all[0].courier):'';
   $('total').textContent=rows.length;$('done').textContent=done.length;$('left').textContent=left.length;
   const tag=r=>all.length>1?' · '+r.manifest:'';
@@ -384,11 +390,12 @@ async function signedPdf(snapshot, when, signature){
     for(const item of items){
       const text=item.str.trim(),row=snapshot.rows.find(r=>r.awb===text);
       if(row&&row.reason&&!row.scanned){strike(page,item);continue}
+      if(row&&row.handed){strike(page,item,PDFLib.rgb(.45,.45,.45));marked.add(row.awb);continue}
       if(row&&!marked.has(row.awb)){
         // Draw a small status mark just to the left of the AWB text.
         const x=item.transform[4]+layout.tickX,y=item.transform[5]+layout.tickY;
-        // Green: collected now. Grey: collected on an earlier visit. Red: still pending.
-        const color=row.handed?PDFLib.rgb(.45,.45,.45):row.scanned?PDFLib.rgb(0,.45,.22):PDFLib.rgb(.75,.1,.1);
+        // Green: collected now. Red: still pending.
+        const color=row.scanned?PDFLib.rgb(0,.45,.22):PDFLib.rgb(.75,.1,.1);
         if(x>4){
           if(row.scanned){
             page.drawLine({start:{x,y:y+2},end:{x:x+3,y:y-1},thickness:1,color});
