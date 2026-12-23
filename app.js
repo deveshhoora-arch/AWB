@@ -316,11 +316,15 @@ $('complete').onclick=async()=>{
     const left=m=>data[m].rows.filter(r=>!r.scanned).map(r=>r.awb);
     if(targets.some(m=>left(m).length)&&!$('ack').checked)throw Error('Acknowledge pending parcels before signing.');
     const when=new Date(),signature=canvas.toDataURL('image/png');
+    // The saved image gets a white background so it is readable in Drive; the PDF keeps the clear one.
+    const white=document.createElement('canvas');white.width=canvas.width;white.height=canvas.height;
+    const wx=white.getContext('2d');wx.fillStyle='#fff';wx.fillRect(0,0,white.width,white.height);wx.drawImage(canvas,0,0);
+    const saved=white.toDataURL('image/png');
     for(const m of targets){
       if(data[m].state!=='Open')continue;
       say('Preparing signed PDF for '+m+' ('+(finished+1)+' of '+targets.length+')…');
       const pending=left(m),pdf=await signedPdf(data[m],when,signature);
-      await api('complete',{manifest:m,feName,phone,signature,pdf,pending,ack:$('ack').checked});
+      await api('complete',{manifest:m,feName,phone,signature:saved,pdf,pending,ack:$('ack').checked});
       finished++;
     }
     clearSig();$('fe').value=$('phone').value='';saveDraft();await manifests();await load();say('Handover completed for '+finished+' manifest(s).');
