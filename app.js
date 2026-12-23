@@ -18,8 +18,13 @@ async function api(action,extra={}){
   const r=await fetch(cfg.url,{method:'POST',body:JSON.stringify({action,key:cfg.key,...extra})});
   const j=await r.json();if(!j.ok)throw Error(j.error||'Request failed');return j;
 }
+// Completed lists show the 10 newest; "Show more" adds 10.
+let oldShown=10,signedShown=10;
+const completed=()=>list.filter(m=>m.state==='Completed').reverse().sort((a,b)=>String(b.time||'').localeCompare(String(a.time||'')));
+function moreButton(id,total,shown){$(id).hidden=total<=shown;$(id).textContent='Show more ('+(total-shown)+' left)'}
 function drawSigned(){
-  const rows=list.filter(m=>m.state==='Completed').sort((a,b)=>String(b.time||'').localeCompare(String(a.time||'')));
+  const all=completed(),rows=all.slice(0,signedShown);
+  moreButton('signedMore',all.length,signedShown);
   if(!rows.length){$('signedList').textContent='No signed manifests yet.';return}
   const table=document.createElement('table');
   const add=(tag,values)=>{const tr=table.insertRow();for(const v of values){const c=document.createElement(tag);c.append(v);tr.append(c)}};
@@ -35,7 +40,9 @@ function drawList(){
   drawSigned();
   const first=list.find(m=>selected.includes(m.id));
   $('manlist').replaceChildren();$('oldlist').replaceChildren();
-  for(const m of list){
+  const older=completed(),visible=older.filter((m,i)=>i<oldShown||selected.includes(m.id));
+  moreButton('oldMore',older.length,visible.length);
+  for(const m of [...list.filter(m=>m.state!=='Completed'),...visible]){
     const label=document.createElement('label'),box=document.createElement('input'),span=document.createElement('span');
     label.className='pick';box.type='checkbox';box.value=m.id;box.checked=selected.includes(m.id);
     box.disabled=!!first&&courierKey(m.courier)!==courierKey(first.courier);
@@ -192,6 +199,7 @@ function screen_(){const tab=['#upload','#signed'].includes(location.hash)?locat
     $(name+'Screen').hidden=name!==tab;
     $('tab'+name[0].toUpperCase()+name.slice(1)).setAttribute('aria-current',name===tab?'page':'false');
   }
+  $('settingsBox').hidden=tab!=='signed';
   if(tab!=='dispatch')stop();
   if(tab==='signed'&&cfg.url&&cfg.key)manifests().catch(e=>say('Showing saved list. '+e.message));
 }
@@ -374,5 +382,8 @@ $('complete').onclick=async()=>{
   }finally{$('complete').disabled=false}
 };
 setInterval(()=>{if(open_().length&&!flushing&&!queue.length)load().catch(()=>{})},30000);
+$('oldMore').onclick=()=>{oldShown+=10;drawList()};
+$('signedMore').onclick=()=>{signedShown+=10;drawSigned()};
+if(!cfg.url||!cfg.key){history.replaceState(null,'','#signed');say('Connect in settings at the bottom of the Signed tab.')}
 drawList();render();drawBatch();screen_();
 if(cfg.url&&cfg.key)manifests().then(load).then(()=>say('Connected.')).then(flush).catch(e=>say('Showing saved data. '+e.message));
