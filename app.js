@@ -318,23 +318,33 @@ async function flush(){
     await load();if(rejected)say(rejected);
   }catch(e){say('Queue retained for retry: '+e.message)}finally{flushing=false}
 }
+// Beeps are generated in the browser, so no sound file is needed. They must be unlocked by a tap.
+let audio=null;
+function unlockSound(){try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume()}catch(e){}}
+function beep(ok){
+  if(!audio)return;
+  const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;
+  o.type='square';o.frequency.value=ok?1800:300;g.gain.value=.25;
+  o.connect(g);g.connect(audio.destination);o.start(t);o.stop(t+(ok?.12:.4));
+}
 function scan(v){
   const awb=v.trim();if(!open_().length||!awb)return;
   const hits=chosen().flatMap(d=>d.rows.filter(r=>r.awb===awb).map(r=>({d,r})));
-  if(!hits.length){say('Invalid AWB for the selected manifests: '+awb);return}
+  if(!hits.length){beep(false);say('Invalid AWB for the selected manifests: '+awb);return}
   const hit=hits.find(h=>h.d.state!=='Completed'&&!h.r.scanned&&!h.r.reason);
-  if(!hit){say(hits[0].r.reason&&!hits[0].r.scanned?awb+' was removed ('+hits[0].r.reason+'). Tap Undo first.':'Duplicate or locked scan: '+awb);return}
+  if(!hit){beep(false);say(hits[0].r.reason&&!hits[0].r.scanned?awb+' was removed ('+hits[0].r.reason+'). Tap Undo first.':'Duplicate or locked scan: '+awb);return}
   const time=new Date().toISOString(),manifest=hit.d.manifest;
   queue.push({manifest,awb,time});saveQ();hit.r.scanned=true;hit.r.time=time;
-  recent=[{awb,manifest,time},...recent].slice(0,50);keep();render();say('Queued '+awb+' on '+manifest);flush();
+  recent=[{awb,manifest,time},...recent].slice(0,50);keep();render();beep(true);say('Queued '+awb+' on '+manifest);flush();
 }
-$('scan').onclick=()=>{scan($('code').value);$('code').value=''};
+$('scan').onclick=()=>{unlockSound();scan($('code').value);$('code').value=''};
 $('code').onkeydown=e=>{if(e.key==='Enter')$('scan').click()};
 $('retry').onclick=flush;window.addEventListener('online',flush);
 let scanner=null,running=false,last='',lastAt=0;
 async function stop(){if(running){try{await scanner.stop()}catch(e){}running=false}$('camera').textContent='Start camera'}
 $('camera').onclick=async()=>{if(running)return stop();
-  try{scanner=scanner||new Html5Qrcode('reader');await scanner.start({facingMode:'environment'},{fps:10},
+  unlockSound();
+  try{scanner=scanner||new Html5Qrcode('reader');await scanner.start({facingMode:'environment'},{fps:10,qrbox:(w,h)=>({width:Math.floor(w*.9),height:Math.max(60,Math.floor(Math.min(h*.6,w*.35)))})},
     t=>{const now=Date.now();if(t!==last||now-lastAt>3000)scan(t);last=t;lastAt=now},()=>{});
     running=true;$('camera').textContent='Stop camera';
   }catch(e){say('Camera unavailable. Use manual entry.')}};
