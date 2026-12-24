@@ -99,19 +99,36 @@ async function setReason(manifest,awb,reason){
   }
 }
 $('exSave').onclick=async()=>{
-  const awb=$('exAwb').value.trim(),reason=$('exReason').value.trim();
-  if(!awb||!reason)return say('Type the AWB and the reason.');
-  const hits=open_().flatMap(d=>d.rows.filter(r=>r.awb.toLowerCase()===awb.toLowerCase()).map(r=>({d,r})));
-  const hit=hits.find(h=>!h.r.scanned&&!h.r.reason);
-  if(!hit){const text=hits.length?awb+' is already scanned or removed.':'Invalid AWB for the selected manifests: '+awb;say(text);return alert(text)}
-  const last=hit.d.rows.every(r=>r===hit.r||r.handed||(r.reason&&!r.scanned));
-  if(last&&!confirm('Nothing else is left on '+hit.d.manifest+'. Remove '+hit.r.awb+' and close the manifest? This cannot be undone.'))return;
+  const awbs=[...new Set($('exAwb').value.toUpperCase().split(/[\s,;]+/).filter(Boolean))],reason=$('exReason').value.trim();
+  if(!awbs.length||!reason)return say('Type the AWB(s) and the reason.');
   $('exSave').disabled=true;
-  if(await setReason(hit.d.manifest,hit.r.awb,reason)){
-    $('exAwb').value=$('exReason').value='';
-    if(last)await closeManifests(hit.d.manifest);
-  }
-  $('exSave').disabled=false;
+  const picks=[],failed=[],problems=[];let done=0;
+  try{
+    await flush();await load();
+    for(const awb of awbs){
+      const hits=open_().flatMap(d=>d.rows.filter(r=>r.awb.toUpperCase()===awb).map(r=>({d,r})));
+      const hit=hits.find(h=>!h.r.handed&&!(h.r.reason&&!h.r.scanned));
+      const waiting=hit&&queue.some(q=>q.manifest===hit.d.manifest&&q.awb===hit.r.awb);
+      if(hit&&!waiting){picks.push(hit);continue}
+      failed.push(awb);problems.push(awb+': '+(waiting?'scan is still waiting to sync':hits.length?'already handed over or removed':'not on the selected manifests'));
+    }
+    const picked=new Set(picks.map(p=>p.r));
+    const closing=[...new Set(picks.map(p=>p.d))].filter(d=>d.rows.every(r=>picked.has(r)||r.handed||(r.reason&&!r.scanned))).map(d=>d.manifest);
+    if(closing.length&&!confirm('Nothing else will be left on '+closing.join(', ')+'. Remove and close? This cannot be undone.'))return;
+    for(const [n,{d,r}] of picks.entries()){
+      say('Removing '+(n+1)+' of '+picks.length+'…');
+      try{
+        data[d.manifest]=await api('exception',{manifest:d.manifest,awb:r.awb,reason});
+        recent=recent.filter(x=>!(x.awb===r.awb&&x.manifest===d.manifest));done++;
+      }catch(e){failed.push(r.awb);problems.push(r.awb+': '+(/Unknown action|already scanned/.test(e.message)?'Apps Script is still running old code. Deploy the new Code.gs as a New version.':e.message))}
+    }
+    keep();await manifests();await load();render();
+    $('exAwb').value=failed.join(', ');if(!failed.length)$('exReason').value='';
+    for(const m of closing)await closeManifests(m);
+    const text=done+' parcel(s) removed.'+(problems.length?'\nNot removed:\n'+problems.join('\n'):'');
+    say(text);if(problems.length)alert(text);
+  }catch(e){say(e.message);alert('Not completed: '+e.message)}
+  finally{$('exSave').disabled=false}
 };
 // Strike through a removed AWB wherever its text is found on the page.
 function strike(page,item,color=PDFLib.rgb(.75,.1,.1)){
